@@ -39,7 +39,7 @@ def _serialize(value):
     return value
 
 
-def execute_query(sql: str) -> dict:
+def execute_query(sql: str, engine_override=None) -> dict:
     """
     Execute a read-only SQL query against the MySQL database.
 
@@ -74,8 +74,11 @@ def execute_query(sql: str) -> dict:
         return {"success": False, "columns": None, "rows": None, "count": None,
                 "error": "Query contains a forbidden keyword."}
 
+    # Use user-supplied engine if provided, else fall back to default
+    active_engine = engine_override if engine_override is not None else engine
+
     try:
-        with engine.connect() as conn:
+        with active_engine.connect() as conn:
             result = conn.execute(text(sql))
             columns = list(result.keys())
             rows = [

@@ -1,16 +1,27 @@
 import axios from 'axios';
 
 const api = axios.create({
-  // Use relative URL so Vite proxy handles /api/* → localhost:8000
-  // Falls back to absolute only if VITE_API_BASE_URL is explicitly set (e.g. production)
   baseURL: import.meta.env.VITE_API_BASE_URL || '',
   timeout: 120000,
 });
 
 const endpoint = (key, fallback) => import.meta.env[key] || fallback;
 
-export async function askDatabase(question) {
-  const { data } = await api.post(endpoint('VITE_QUERY_ENDPOINT', '/api/query'), { question });
+export async function askDatabase(question, connectionId) {
+  const { data } = await api.post(endpoint('VITE_QUERY_ENDPOINT', '/api/query'), {
+    question,
+    connection_id: connectionId || undefined,
+  });
+  return data;
+}
+
+export async function connectDatabase(credentials) {
+  const { data } = await api.post('/api/connect', credentials);
+  return data;
+}
+
+export async function disconnectDatabase(connectionId) {
+  const { data } = await api.post('/api/disconnect', { connection_id: connectionId });
   return data;
 }
 
@@ -32,6 +43,6 @@ export function readableApiError(error) {
     return detail || `The service returned an error (${error.response.status}).`;
   }
   if (error?.code === 'ECONNABORTED') return 'The request took too long. Please try again.';
-  if (error?.request) return 'Could not reach the DEX AI API. Check that the backend is running and VITE_API_BASE_URL is correct.';
+  if (error?.request) return 'Could not reach the DEX AI API. Check that the backend is running.';
   return error?.message || 'Something went wrong. Please try again.';
 }

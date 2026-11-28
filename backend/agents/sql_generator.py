@@ -163,7 +163,7 @@ def _extract_sql(raw: str) -> str:
 
 
 # ─────────────────────────── Public API ───────────────────────────────────────
-def generate_sql(question: str) -> dict:
+def generate_sql(question: str, schema: dict = None) -> dict:
     """
     Convert a natural-language question to a validated MySQL SELECT query.
 
@@ -181,8 +181,8 @@ def generate_sql(question: str) -> dict:
     logger.info("Processing question: %s", question)
 
     try:
-        # 1. Fetch live database schema
-        database_schema = get_database_schema()
+        # 1. Fetch live database schema (or use the one passed in for user DBs)
+        database_schema = schema if schema is not None else get_database_schema()
 
         # 2. Build prompts
         system_prompt = _build_system_prompt()

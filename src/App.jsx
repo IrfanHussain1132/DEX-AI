@@ -1,11 +1,96 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Activity, ArrowRight, ArrowUp, BarChart3, Check, ChevronDown,
-  CircleHelp, Clock3, Copy, Database, FileText, LoaderCircle,
+  CircleHelp, Clock3, Copy, Database, FileText, Link, LoaderCircle,
   Menu, MessageSquare, MoreHorizontal, Paperclip, Plus, Settings2,
   ShieldCheck, Sparkles, Table2, UploadCloud, Wifi, WifiOff, X, Zap,
 } from 'lucide-react';
-import { askDatabase, askDocument, readableApiError, uploadDocument } from './services/api';
+import { askDatabase, askDocument, connectDatabase, disconnectDatabase, readableApiError, uploadDocument } from './services/api';
+
+/* ─── Connect DB Modal ────────────────────────────────────────────────────── */
+const DB_TYPES = [
+  { value: 'mysql',      label: 'MySQL' },
+  { value: 'postgresql', label: 'PostgreSQL' },
+];
+
+function ConnectModal({ onClose, onConnected }) {
+  const [form, setForm]   = useState({ host: '', port: '3306', user: '', password: '', database: '', db_type: 'mysql' });
+  const [busy, setBusy]   = useState(false);
+  const [error, setError] = useState('');
+
+  function set(k, v) { setForm(f => ({ ...f, [k]: v })); }
+
+  async function handleConnect(e) {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      const res = await connectDatabase({ ...form, port: Number(form.port) });
+      if (res.success) {
+        onConnected({ connectionId: res.connection_id, dbName: res.database, tableCount: res.table_count });
+        onClose();
+      } else {
+        setError(res.error || 'Connection failed.');
+      }
+    } catch (err) {
+      setError(readableApiError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box" onClick={e => e.stopPropagation()}>
+        <div className="modal-head">
+          <Database size={18} /> Connect Your Database
+          <button className="modal-close" onClick={onClose}><X size={16} /></button>
+        </div>
+        <p className="modal-sub">Enter your database credentials. DEX AI will query your database — no data is stored on our servers.</p>
+        <form onSubmit={handleConnect} className="modal-form">
+          <div className="modal-row">
+            <label>DB Type</label>
+            <select value={form.db_type} onChange={e => { set('db_type', e.target.value); set('port', e.target.value === 'postgresql' ? '5432' : '3306'); }}>
+              {DB_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+            </select>
+          </div>
+          <div className="modal-row">
+            <label>Host</label>
+            <input required placeholder="e.g. db.example.com or 127.0.0.1" value={form.host} onChange={e => set('host', e.target.value)} />
+          </div>
+          <div className="modal-row-2">
+            <div className="modal-row">
+              <label>Port</label>
+              <input required type="number" value={form.port} onChange={e => set('port', e.target.value)} />
+            </div>
+            <div className="modal-row">
+              <label>Database Name</label>
+              <input required placeholder="e.g. my_database" value={form.database} onChange={e => set('database', e.target.value)} />
+            </div>
+          </div>
+          <div className="modal-row-2">
+            <div className="modal-row">
+              <label>Username</label>
+              <input required placeholder="db_user" value={form.user} onChange={e => set('user', e.target.value)} />
+            </div>
+            <div className="modal-row">
+              <label>Password</label>
+              <input type="password" placeholder="••••••••" value={form.password} onChange={e => set('password', e.target.value)} />
+            </div>
+          </div>
+          {error && <div className="modal-error"><CircleHelp size={14} /> {error}</div>}
+          <div className="modal-actions">
+            <button type="button" className="modal-cancel" onClick={onClose}>Cancel</button>
+            <button type="submit" className="modal-submit" disabled={busy}>
+              {busy ? <><LoaderCircle size={14} className="spin" /> Connecting…</> : <><Database size={14} /> Connect</>}
+            </button>
+          </div>
+        </form>
+        <p className="modal-tip"><ShieldCheck size={12} /> Use a read-only database user for maximum security.</p>
+      </div>
+    </div>
+  );
+}
 
 /* ─── Suggestion prompts ──────────────────────────────────────────────────── */
 const DB_SUGGESTIONS = [
@@ -239,8 +324,18 @@ export default function App() {
   const [dragging,    setDragging]    = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activeDoc,   setActiveDoc]   = useState(null);
+  // ── User DB connection ────────────────────────────────────────────────────
+  const [showConnect, setShowConnect] = useState(false);
+  const [userDb,      setUserDb]      = useState(null); // { connectionId, dbName, tableCount }
   const fileRef   = useRef(null);
   const bottomRef = useRef(null);
+
+  async function handleDisconnect() {
+    if (!userDb) return;
+    try { await disconnectDatabase(userDb.connectionId); } catch (_) {}
+    setUserDb(null);
+    setMessages([]);
+  }
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -264,7 +359,7 @@ export default function App() {
     try {
       const result = m === 'documents'
         ? await askDocument(q, activeDoc?.id || activeDoc?.document_id || activeDoc?.name)
-        : await askDatabase(q);
+        : await askDatabase(q, userDb?.connectionId);  // pass user DB connection if connected
       setMessages(prev => prev.map(msg => msg.id === id ? { ...msg, pending: false, result } : msg));
     } catch (err) {
       setMessages(prev => prev.map(msg => msg.id === id ? { ...msg, pending: false, error: readableApiError(err) } : msg));
@@ -296,6 +391,14 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      {/* ── Connect DB Modal ───────────────────────────────────────────── */}
+      {showConnect && (
+        <ConnectModal
+          onClose={() => setShowConnect(false)}
+          onConnected={info => { setUserDb(info); setMode('database'); setMessages([]); }}
+        />
+      )}
+
       {/* ── Sidebar scrim (mobile) ─────────────────────────────────────── */}
       {sidebarOpen && (
         <button aria-label="Close sidebar" className="sidebar-scrim" onClick={() => setSidebarOpen(false)} />
@@ -321,6 +424,29 @@ export default function App() {
           <button className={`nav-item ${mode === 'documents' ? 'active' : ''}`} onClick={() => setMode('documents')}>
             <FileText size={16} />Document intelligence<ChevronDown className="nav-chevron" size={14} />
           </button>
+        </div>
+
+        {/* ── Connected DB status ──────────────────────────────────────── */}
+        <div className="side-section">
+          <div className="side-label">YOUR DATABASE</div>
+          {userDb ? (
+            <div className="user-db-card">
+              <div className="user-db-info">
+                <span className="status-dot" style={{ background: '#57d29a' }} />
+                <div>
+                  <b>{userDb.dbName}</b>
+                  <span>{userDb.tableCount} tables</span>
+                </div>
+              </div>
+              <button className="disconnect-btn" onClick={handleDisconnect} title="Disconnect">
+                <X size={13} />
+              </button>
+            </div>
+          ) : (
+            <button className="connect-db-btn" onClick={() => setShowConnect(true)}>
+              <Database size={14} /> Connect your database
+            </button>
+          )}
         </div>
 
         <div className="side-section history-section">
