@@ -172,6 +172,7 @@ async def query_database(body: QueryRequest):
     t_start = time.perf_counter()
 
     # ── Resolve the engine + schema ───────────────────────────────────────────
+    db_type = "mysql"
     if conn_id:
         user_engine = get_engine(conn_id)
         if not user_engine:
@@ -180,13 +181,15 @@ async def query_database(body: QueryRequest):
                 error="Database session not found. Please reconnect your database.",
                 execution_time=0,
             )
+        db_info = get_db_info(conn_id) or {}
+        db_type = db_info.get("db_type", "mysql")
         schema = get_schema_for_engine(user_engine)
     else:
         user_engine = None
         schema = get_database_schema()   # default DB
 
     # ── SQL generation ────────────────────────────────────────────────────────
-    gen = generate_sql(question, schema=schema)
+    gen = generate_sql(question, schema=schema, db_type=db_type)
 
     if not gen["success"]:
         elapsed = round((time.perf_counter() - t_start) * 1000, 1)

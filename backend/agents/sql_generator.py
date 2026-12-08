@@ -67,33 +67,42 @@ _FORBIDDEN_KEYWORDS = re.compile(
 )
 
 # ─────────────────────────── Prompt builders ──────────────────────────────────
-def _build_system_prompt() -> str:
-    return """You are an expert MySQL 8.0 database engineer.
+def _build_system_prompt(db_type: str = "mysql") -> str:
+    dialect_map = {
+        "mysql":      "MySQL 8.0",
+        "postgresql": "PostgreSQL 15",
+        "sqlite":     "SQLite 3",
+        "mssql":      "Microsoft SQL Server (T-SQL)",
+        "oracle":     "Oracle SQL",
+    }
+    dialect = dialect_map.get(db_type, "SQL (standard)")
+    return f"""You are an expert {dialect} database engineer.
 
-TASK: Convert the user's natural-language question into a single, correct MySQL SELECT query.
+TASK: Convert the user's natural-language question into a single, correct SELECT query for {dialect}.
 
 STRICT RULES:
 1. Use ONLY the tables and columns that exist in the provided schema.
-2. Generate valid MySQL 8.0 syntax.
+2. Generate valid {dialect} syntax.
 3. Use proper JOIN conditions based on foreign keys listed in the schema.
 4. Use meaningful column aliases (e.g. AS avg_salary).
 5. NEVER generate INSERT, UPDATE, DELETE, DROP, CREATE, ALTER, TRUNCATE, REPLACE, CALL, or EXEC.
 6. Generate ONLY a single SELECT statement — nothing else.
 7. Do NOT invent table names or column names.
-8. Use LIMIT when the user requests a specific number of records.
+8. Use LIMIT (MySQL/SQLite/PostgreSQL) or TOP (SQL Server) when user asks for a specific number.
 9. Return ONLY the raw SQL — no markdown, no explanation, no code fences.
-10. If the question cannot be answered from the schema, respond with exactly: UNSUPPORTED_QUESTION"""
+10. For vague questions like "show data", "show tables", or "what's in [table]?", pick the most relevant table from the schema and do SELECT * FROM that_table LIMIT 20.
+11. If the question absolutely cannot be answered from the schema, respond with exactly: UNSUPPORTED_QUESTION"""
 
 
-def _build_user_prompt(question: str, schema: dict) -> str:
+def _build_user_prompt(question: str, schema: dict, db_type: str = "mysql") -> str:
     schema_text = json.dumps(schema, indent=2)
-    return f"""DATABASE SCHEMA:
+    return f"""DATABASE SCHEMA (all available tables and columns):
 {schema_text}
 
 USER QUESTION:
 {question}
 
-Generate the MySQL query (SELECT only). Output raw SQL with no formatting."""
+Generate the {db_type.upper()} SELECT query. Output raw SQL only, no formatting."""
 
 
 # ─────────────────────────── SQL safety checks ────────────────────────────────
@@ -107,16 +116,25 @@ def _is_read_only(sql: str) -> bool:
     return True
 
 
-def _validate_sql_syntax(sql: str) -> tuple[bool, str]:
+def _validate_sql_syntax(sql: str, db_type: str = "mysql") -> tuple[bool, str]:
     """
-    Use sqlglot to validate MySQL syntax.
+    Use sqlglot to validate SQL syntax for the target dialect.
     Returns (is_valid: bool, error_message: str).
     """
     if not SQLGLOT_AVAILABLE:
         return True, ""  # skip validation if library not installed
 
+    dialect_map = {
+        "mysql": "mysql",
+        "postgresql": "postgres",
+        "sqlite": "sqlite",
+        "mssql": "tsql",
+        "oracle": "oracle",
+    }
+    glot_dialect = dialect_map.get(db_type, "mysql")
+
     try:
-        parsed = sqlglot.parse(sql, dialect="mysql")
+        parsed = sqlglot.parse(sql, dialect=glot_dialect)
         if not parsed or parsed[0] is None:
             return False, "sqlglot could not parse the SQL statement."
         return True, ""
@@ -138,8 +156,9 @@ def _call_groq(system_prompt: str, user_prompt: str) -> str:
     Retries on rate-limit (429) and transient connection errors with
     exponential back-off: 2 s → 4 s → 8 s (max 60 s), up to 4 attempts.
     """
+    model = os.getenv("GROQ_MODEL", MODEL)
     completion = client.chat.completions.create(
-        model=MODEL,
+        model=model,
         messages=[
             {"role": "system", "content": system_prompt},
             {"role": "user",   "content": user_prompt},
@@ -163,7 +182,7 @@ def _extract_sql(raw: str) -> str:
 
 
 # ─────────────────────────── Public API ───────────────────────────────────────
-def generate_sql(question: str, schema: dict = None) -> dict:
+def generate_sql(question: str, schema: dict = None, db_type: str = "mysql") -> dict:
     """
     Convert a natural-language question to a validated MySQL SELECT query.
 
@@ -184,9 +203,9 @@ def generate_sql(question: str, schema: dict = None) -> dict:
         # 1. Fetch live database schema (or use the one passed in for user DBs)
         database_schema = schema if schema is not None else get_database_schema()
 
-        # 2. Build prompts
-        system_prompt = _build_system_prompt()
-        user_prompt   = _build_user_prompt(question, database_schema)
+        # 2. Build prompts with correct dialect
+        system_prompt = _build_system_prompt(db_type)
+        user_prompt   = _build_user_prompt(question, database_schema, db_type)
 
         # 3. Call LLM (with automatic retry on rate-limits / connection errors)
         raw_response = _call_groq(system_prompt, user_prompt)
@@ -213,7 +232,7 @@ def generate_sql(question: str, schema: dict = None) -> dict:
             }
 
         # 7. Syntax validation
-        valid, syntax_error = _validate_sql_syntax(sql)
+        valid, syntax_error = _validate_sql_syntax(sql, db_type)
         if not valid:
             logger.warning("SQL syntax validation failed: %s", syntax_error)
             return {

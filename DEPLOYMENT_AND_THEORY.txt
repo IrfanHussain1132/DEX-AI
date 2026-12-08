@@ -1,0 +1,221 @@
+================================================================================
+         DEX AI — DEPLOYMENT PROCESS, CONCEPTS & TECHNICAL THEORY
+================================================================================
+
+Project : DEX AI (Agentic Text-to-SQL + Document Intelligence)
+Repo    : https://github.com/IrfanHussain1132/DEX-AI.git
+Stack   : React 18 (Vite) + FastAPI (Python 3.12) + SQLAlchemy + Groq LLM
+
+================================================================================
+PART 1: DEPLOYMENT PROCESS (STEP-BY-STEP)
+================================================================================
+
+DEX AI uses a decoupled client-server architecture:
+  1. Frontend (Static SPA)  -> Hosted on Vercel (or Render Static Site)
+  2. Backend  (FastAPI API) -> Hosted on Railway (or Render Web Service / Docker)
+  3. Database (MySQL / PostgreSQL) -> Hosted on Railway MySQL, Aiven, Neon, or
+                                      connected dynamically by users via the UI.
+
+--------------------------------------------------------------------------------
+OPTION A: RECOMMENDED DEPLOYMENT (RAILWAY BACKEND + VERCEL FRONTEND)
+--------------------------------------------------------------------------------
+
+STEP 1: Prepare Your Repository
+  Ensure all code is committed and pushed to GitHub (`main` branch).
+  Sensitive files (`backend/.env`, `node_modules/`, `venv/`, `backend/uploads/`)
+  are excluded via `.gitignore` and must NEVER be pushed.
+
+STEP 2: Deploy Backend on Railway
+  1. Go to https://railway.app and sign in with GitHub.
+  2. Click "New Project" -> "Deploy from GitHub repo" -> select `DEX-AI`.
+  3. Open Service Settings -> set "Root Directory" to `backend`.
+     Railway automatically detects `backend/Dockerfile` and `backend/railway.toml`.
+  4. (Optional) To host a default MySQL database on Railway:
+     Click "+ New" -> "Database" -> "MySQL" inside the same project.
+  5. Go to the Backend service's "Variables" tab and set:
+       GROQ_API_KEY     = <your_groq_api_key>
+       GROQ_MODEL       = openai/gpt-oss-120b
+       MYSQL_HOST       = <railway_mysql_host_or_your_cloud_db_host>
+       MYSQL_PORT       = 3306
+       MYSQL_USER       = <db_user>
+       MYSQL_PASSWORD   = <db_password>
+       MYSQL_DATABASE   = company_analytics
+       ALLOWED_ORIGINS  = http://localhost:5173   (update after Step 3)
+  6. Generate a public domain under Settings -> Networking -> Generate Domain.
+     Copy the URL (e.g., https://dex-ai-backend.up.railway.app).
+  7. Verify health: open https://<your-railway-url>/api/health in a browser.
+
+STEP 3: Deploy Frontend on Vercel
+  1. Go to https://vercel.com and click "Add New..." -> "Project".
+  2. Import your `DEX-AI` GitHub repository.
+  3. Configure Build Settings:
+       Framework Preset : Vite
+       Root Directory   : . (project root)
+       Build Command    : npm run build
+       Output Directory : dist
+  4. Add Environment Variable:
+       VITE_API_BASE_URL = https://dex-ai-backend.up.railway.app
+     (Do NOT put a trailing slash at the end of the URL.)
+  5. Click "Deploy". Copy your Vercel URL (e.g., https://dex-ai.vercel.app).
+
+STEP 4: Connect Frontend & Backend (CORS)
+  1. Go back to Railway -> Backend service -> Variables.
+  2. Update `ALLOWED_ORIGINS` to include your Vercel URL:
+       ALLOWED_ORIGINS = https://dex-ai.vercel.app,http://localhost:5173
+  3. Redeploy the Railway service so the new CORS origin takes effect.
+
+--------------------------------------------------------------------------------
+OPTION B: ONE-CLICK DEPLOYMENT ON RENDER (render.yaml)
+--------------------------------------------------------------------------------
+  The root `render.yaml` Blueprint defines both services:
+    - `dex-ai-backend`  (Python web service from `backend/`)
+    - `dex-ai-frontend` (Static site from `dist/`)
+  1. Go to https://dashboard.render.com -> "New +" -> "Blueprint".
+  2. Connect your GitHub repo `DEX-AI`.
+  3. Fill in the prompted environment variables (`GROQ_API_KEY`, `MYSQL_*`,
+     `ALLOWED_ORIGINS`, `VITE_API_BASE_URL`).
+  4. Render builds and deploys both services automatically.
+
+--------------------------------------------------------------------------------
+OPTION C: DOCKER SELF-HOSTING
+--------------------------------------------------------------------------------
+  cd backend
+  docker build -t dex-ai-backend .
+  docker run -p 8000:8000 --env-file .env dex-ai-backend
+
+  For the frontend:
+  VITE_API_BASE_URL=https://your-api-domain.com npm run build
+  Serve the `dist/` folder via Nginx, Caddy, Cloudflare Pages, or Netlify.
+
+--------------------------------------------------------------------------------
+IMPORTANT NOTE FOR MULTI-DATABASE USERS IN PRODUCTION
+--------------------------------------------------------------------------------
+  When DEX AI is deployed to the cloud (Railway/Render), users can click
+  "Connect your database" in the sidebar to connect their own MySQL or
+  PostgreSQL databases. Note that a cloud-hosted backend can only reach
+  databases with a public/cloud host (AWS RDS, Aiven, Neon, Supabase,
+  PlanetScale, Railway, etc.), not a user's private `localhost` unless exposed
+  via an SSH tunnel or ngrok.
+
+
+================================================================================
+PART 2: CONCEPTS & THEORY USED IN DEX AI
+================================================================================
+
+1. AGENTIC TEXT-TO-SQL ARCHITECTURE
+--------------------------------------------------------------------------------
+  Theory:
+  Traditional database interfaces require users to know SQL syntax and table
+  structures. Text-to-SQL bridges natural language and relational algebra using
+  Large Language Models (LLMs). An "agentic" pipeline goes beyond a single
+  prompt by autonomously:
+    - Inspecting live database metadata (schema grounding)
+    - Selecting the target SQL dialect (MySQL, PostgreSQL, etc.)
+    - Validating output syntax via an Abstract Syntax Tree (AST) parser
+    - Enforcing read-only security policies before execution
+    - Retrying transient network/rate-limit failures automatically
+
+  Implementation (`backend/agents/sql_generator.py`):
+    - Uses System Prompting to constrain the LLM's persona and rules (strictly
+      SELECT only, no markdown fences, meaningful column aliases, fallback to
+      `SELECT * FROM table LIMIT 20` for exploratory queries).
+    - Temperature = 0.0 for deterministic, repeatable SQL generation.
+
+2. SCHEMA GROUNDING & DYNAMIC INTROSPECTION
+--------------------------------------------------------------------------------
+  Theory:
+  LLMs hallucinate table and column names if queried blindly. "Schema grounding"
+  injects the exact live schema (tables, columns, data types, primary keys,
+  foreign keys) into the prompt context so the LLM reasons strictly over real
+  database objects.
+
+  Implementation (`backend/schema.py` & `backend/connection_manager.py`):
+    - Uses SQLAlchemy's dialect-agnostic `inspect(engine)` API instead of raw
+      `SHOW TABLES` or `INFORMATION_SCHEMA` queries.
+    - This allows the exact same introspection code to work across MySQL,
+      PostgreSQL, SQLite, and other SQLAlchemy-supported engines.
+
+3. MULTI-TENANT DYNAMIC CONNECTION MANAGEMENT
+--------------------------------------------------------------------------------
+  Theory:
+  Instead of hardcoding a single database connection at startup, multi-tenant
+  analytics apps create isolated connection pools per user session.
+
+  Implementation (`backend/connection_manager.py`):
+    - `URL.create(...)` safely builds database URLs, properly escaping special
+      characters in passwords.
+    - Each `connect_database()` call tests connectivity (`SELECT 1`), counts
+      tables via `inspect()`, and stores a SQLAlchemy `Engine` with
+      `pool_pre_ping=True` and `pool_recycle=3600` under a random 12-char
+      `connection_id`.
+    - Connections expire automatically after 2 hours (`_TTL_SECONDS = 7200`) to
+      prevent memory and socket leaks.
+
+4. DEFENSE-IN-DEPTH SQL SECURITY & AST PARSING
+--------------------------------------------------------------------------------
+  Theory:
+  Prompt injection or LLM mistakes could theoretically produce destructive SQL
+  (`DROP TABLE`, `DELETE`, stacked queries like `SELECT 1; DROP TABLE users`).
+  Security must NEVER rely solely on LLM instructions — it requires
+  deterministic programmatic verification (Defense-in-Depth).
+
+  Implementation (`sql_generator.py` & `query_executor.py`):
+    Layer 1 — Prompt Rules: Instructs LLM to output only a single SELECT.
+    Layer 2 — Regex Mutation Guard (`_FORBIDDEN_KEYWORDS`): Rejects INSERT,
+              UPDATE, DELETE, DROP, CREATE, ALTER, TRUNCATE, REPLACE, CALL, EXEC.
+    Layer 3 — AST Validation (`sqlglot`): Parses the generated SQL into an
+              Abstract Syntax Tree using the target dialect (`mysql`, `postgres`,
+              etc.) to verify valid syntax and single-statement structure before
+              touching the database.
+    Layer 4 — Executor Guard (`query_executor.py`): Independently verifies the
+              query starts with `SELECT` and contains no forbidden keywords.
+    Layer 5 — Type Serialization: Converts `Decimal`, `date`, and `datetime`
+              objects into JSON-safe Python primitives.
+
+5. FAULT TOLERANCE & EXPONENTIAL BACKOFF
+--------------------------------------------------------------------------------
+  Theory:
+  Cloud LLM APIs enforce rate limits (HTTP 429) and experience occasional
+  transient network drops. Immediate retries hammer the API and fail; instead,
+  "exponential backoff" spaces out retries (e.g., 2s -> 4s -> 8s) so rate-limit
+  windows reset cleanly.
+
+  Implementation (`tenacity` in `sql_generator.py` & `document_service.py`):
+    - Decorates Groq API calls with `@retry` targeting `RateLimitError` and
+      `APIConnectionError`.
+    - `wait_exponential(multiplier=1, min=2, max=60)` up to 4 attempts.
+
+6. DOCUMENT INTELLIGENCE (PDF EXTRACTION & CONSTRAINED GENERATION)
+--------------------------------------------------------------------------------
+  Theory:
+  Unstructured PDFs contain binary streams, layout coordinates, and fonts. To
+  enable Q&A, text must be extracted page-by-page, bounded to fit the LLM's
+  context window, and paired with strict output-formatting constraints.
+
+  Implementation (`backend/service/document_service.py`):
+    - `pypdf.PdfReader` extracts text per page from raw uploaded bytes.
+    - Context truncation caps input at 150,000 characters to prevent token
+      overflow errors.
+    - Dynamic `max_tokens` (500 for direct factual questions, 900 for summaries)
+      and low `temperature` (0.1) keep answers concise and factual.
+    - Post-processing regex (`re.sub`) strips any stray HTML tags (`<br>`, etc.)
+      and the React frontend strips any markdown table syntax before rendering.
+
+7. FULL-STACK API COMMUNICATION, PROXYING & CORS
+--------------------------------------------------------------------------------
+  Theory:
+  Browsers enforce the Same-Origin Policy (SOP), blocking JavaScript on one
+  origin (e.g., `localhost:5173` or `vercel.app`) from calling an API on
+  another origin (`localhost:8000` or `railway.app`) unless explicitly allowed.
+
+  Implementation:
+    - Development (`vite.config.js`): Uses Vite's built-in reverse proxy so
+      relative `/api/*` requests from `src/services/api.js` forward seamlessly
+      to `http://localhost:8000` without CORS issues.
+    - Production (`api.py` + `src/services/api.js`): Frontend reads
+      `VITE_API_BASE_URL` at build time; FastAPI's `CORSMiddleware` validates
+      incoming `Origin` headers against the `ALLOWED_ORIGINS` env var.
+
+================================================================================
+END OF DOCUMENT
+================================================================================

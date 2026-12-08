@@ -10,7 +10,7 @@ import time
 import logging
 from typing import Optional, Dict, Any
 
-from sqlalchemy import create_engine, text, inspect
+from sqlalchemy import create_engine, text, inspect, URL
 from sqlalchemy.exc import SQLAlchemyError
 
 logger = logging.getLogger("dex_connection_manager")
@@ -22,11 +22,25 @@ _CONNECTIONS: Dict[str, Dict[str, Any]] = {}
 _TTL_SECONDS = 7200
 
 
-def _make_url(host: str, port: int, user: str, password: str, database: str, db_type: str = "mysql") -> str:
+def _make_url(host: str, port: int, user: str, password: str, database: str, db_type: str = "mysql"):
     if db_type == "mysql":
-        return f"mysql+mysqlconnector://{user}:{password}@{host}:{port}/{database}"
+        return URL.create(
+            drivername="mysql+mysqlconnector",
+            username=user,
+            password=password,
+            host=host,
+            port=int(port),
+            database=database,
+        )
     elif db_type == "postgresql":
-        return f"postgresql+psycopg2://{user}:{password}@{host}:{port}/{database}"
+        return URL.create(
+            drivername="postgresql+psycopg2",
+            username=user,
+            password=password,
+            host=host,
+            port=int(port),
+            database=database,
+        )
     else:
         raise ValueError(f"Unsupported database type: {db_type}")
 
@@ -44,13 +58,15 @@ def connect_database(
     """
     try:
         url = _make_url(host, port, user, password, database, db_type)
-        eng = create_engine(url, pool_pre_ping=True, pool_recycle=3600, connect_args={"connect_timeout": 10})
+        connect_args = {"connect_timeout": 10}
+        eng = create_engine(url, pool_pre_ping=True, pool_recycle=3600, connect_args=connect_args)
 
-        # Verify connection immediately
+        # Verify connection and introspect table count in a dialect-agnostic way
         with eng.connect() as conn:
-            db_name = conn.execute(text("SELECT DATABASE()")).scalar()
-            tables = conn.execute(text("SHOW TABLES")).fetchall()
-            table_count = len(tables)
+            conn.execute(text("SELECT 1"))
+        tables = inspect(eng).get_table_names()
+        table_count = len(tables)
+        db_name = database
 
         conn_id = uuid.uuid4().hex[:12]
         _CONNECTIONS[conn_id] = {
