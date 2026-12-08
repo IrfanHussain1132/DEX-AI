@@ -36,3 +36,8 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Documentation text files (keep requirements.txt for deployment)
+*.txt
+!requirements.txt
+!backend/requirements.txt
